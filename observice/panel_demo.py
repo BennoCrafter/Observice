@@ -131,21 +131,11 @@ def _seed_log(path: Path) -> None:
             fh.write(f"{stamp} - observice - {level} - {message}\n")
 
 
-def _stream(handler) -> None:
-    handler.send_response(200)
-    handler.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-    handler.send_header("Cache-Control", "no-store")
-    handler.end_headers()
-    config = handler.server_config()
-    try:
-        while True:
-            now = time.time()
-            visitor = (now - visit_started) / VISIT_SECONDS if visit_started else None
-            frame = cv2.imencode(".jpg", scene(now, visitor=visitor), [cv2.IMWRITE_JPEG_QUALITY, config.panel.preview_quality])[1]
-            handler._write_frame(frame.tobytes())
-            time.sleep(1 / config.panel.preview_fps)
-    except (BrokenPipeError, ConnectionResetError):
-        pass
+def _live_frame(panel) -> bytes:
+    now = time.time()
+    visitor = (now - visit_started) / VISIT_SECONDS if visit_started else None
+    quality = panel.load_config(panel.CONFIG_PATH).panel.preview_quality
+    return cv2.imencode(".jpg", scene(now, visitor=visitor), [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
 
 
 def install(panel) -> None:
@@ -183,6 +173,5 @@ def install(panel) -> None:
     panel.can_admin = lambda: True
     panel.reboot_soon = lambda: logger.info("Demo: reboot skipped")
     panel.update = lambda: {"ok": False, "output": "Demo: updates are disabled."}
-    panel.Handler.server_config = lambda self: panel.load_config(panel.CONFIG_PATH)
-    panel.Handler._stream = _stream
+    panel.live_frame = lambda: _live_frame(panel)
     print(f"Demo data in {DEMO_DIR} (delete it to start fresh)", flush=True)

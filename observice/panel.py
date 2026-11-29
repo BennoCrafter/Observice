@@ -222,6 +222,17 @@ def _wifi_dbm(device: str) -> float | None:
     return None
 
 
+def live_frame() -> bytes:
+    """The camera service's latest JPEG. The browser pulls one at a time, so a slow link gets fewer
+    frames instead of a queue of old ones."""
+    try:
+        if live_frame_fresh():
+            return LIVE_FRAME_PATH.read_bytes()
+    except FileNotFoundError:
+        pass  # camera service stopped between the check and the read
+    return NO_FEED_PATH.read_bytes()
+
+
 def live_frame_fresh() -> bool:
     try:
         return time.time() - LIVE_FRAME_PATH.stat().st_mtime < LIVE_FRAME_MAX_AGE
@@ -325,7 +336,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("ETag", etag)
-        if len(body) > 1024 and "gzip" in self.headers.get("Accept-Encoding", ""):
+        if len(body) > 1024 and not content_type.startswith("image/") and "gzip" in self.headers.get("Accept-Encoding", ""):
             body = gzip.compress(body, compresslevel=5)
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
@@ -366,8 +377,8 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/wifi":
             rescan = query.get("rescan") == ["1"]
             self._json({"adapters": wifi_adapters(), "networks": wifi_networks(rescan), "can_admin": can_admin()})
-        elif url.path == "/stream.mjpg":
-            self._stream()
+        elif url.path == "/live.jpg":
+            self._send(200, live_frame(), "image/jpeg")
         elif media and recordings.ID_PATTERN.match(media[1]):
             self._send_file(RECORDINGS_DIR / f"{media[1]}.{media[2]}", MEDIA_TYPES[media[2]])
         else:
@@ -475,35 +486,6 @@ class Handler(BaseHTTPRequestHandler):
         if new.panel.port != old.panel.port:
             restart_panel_soon()
         self._json({"ok": ok, "output": out or "Saved, camera service restarted."})
-
-    def _stream(self) -> None:
-        """MJPEG of the camera service's latest frame; no video decoding needed here."""
-        fps = load_config(CONFIG_PATH).panel.preview_fps
-        self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        sent = None
-        try:
-            while True:
-                if not live_frame_fresh():
-                    self._write_frame(NO_FEED_PATH.read_bytes())
-                    sent = None
-                    time.sleep(2)
-                    continue
-                stamp = LIVE_FRAME_PATH.stat().st_mtime_ns
-                if stamp != sent:
-                    sent = stamp
-                    self._write_frame(LIVE_FRAME_PATH.read_bytes())
-                time.sleep(0.5 / fps)  # check twice per frame
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # browser closed the tab
-        except FileNotFoundError:
-            pass  # camera service stopped between the check and the read; the browser reconnects
-
-    def _write_frame(self, jpeg: bytes) -> None:
-        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(jpeg))
-        self.wfile.write(jpeg + b"\r\n")
 
 
 def main() -> None:

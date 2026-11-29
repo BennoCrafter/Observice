@@ -103,3 +103,17 @@ if __name__ == "__main__":
     test_parse_log_groups_tracebacks()
     test_wifi_networks_parsing()
     print("ok")
+
+
+def test_live_frame_falls_back_to_no_feed_when_stale_or_missing(tmp_path, monkeypatch):
+    frame = tmp_path / "live.jpg"
+    monkeypatch.setattr(panel, "LIVE_FRAME_PATH", frame)
+    no_feed = panel.NO_FEED_PATH.read_bytes()
+    assert panel.live_frame() == no_feed  # camera service not running
+
+    frame.write_bytes(b"jpeg")
+    assert panel.live_frame() == b"jpeg"
+
+    old = frame.stat().st_mtime - panel.LIVE_FRAME_MAX_AGE - 1
+    os.utime(frame, (old, old))
+    assert panel.live_frame() == no_feed  # camera stopped delivering

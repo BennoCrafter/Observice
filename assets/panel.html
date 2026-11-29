@@ -200,7 +200,7 @@
 <main>
   <section class="card" aria-label="Live feed">
     <div class="feed-wrap" id="feed-wrap">
-      <img class="feed" src="/stream.mjpg" alt="Live camera feed">
+      <img class="feed" alt="Live camera feed">
       <div class="overlay tl"><span class="chip" id="live-chip"><span class="dot"></span><span id="live-text">Connecting</span></span></div>
       <div class="overlay tr"><span class="chip change" id="change-chip" hidden>Change in progress · <span id="change-time">0:00</span></span></div>
     </div>
@@ -666,11 +666,32 @@ $("save").onclick = e => busy(e.target, async () => {
 
 
 loadConfig().catch(() => say("config-msg", false, "Could not load settings."));
-/* Over a weak Wi-Fi: no preview and no polling while the tab is in the background. */
+/* Live preview: fetch a frame, show it, then ask for the next. Only one frame is ever on the way,
+   so a weak Wi-Fi gets fewer frames, never old ones. Unchanged frames come back as a bodiless 304. */
 const feed = document.querySelector(".feed");
+let pulling = false;
+async function pullFrames() {
+  if (pulling) return;
+  pulling = true;
+  while (!document.hidden) {
+    const started = performance.now();
+    try {
+      const r = await fetch("/live.jpg", { cache: "no-cache" });
+      if (!r.ok) throw new Error(r.status);
+      const url = URL.createObjectURL(await r.blob());
+      const old = feed.src;
+      feed.src = url;
+      if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    } catch { await new Promise(ok => setTimeout(ok, 2000)); }
+    const interval = 1000 / (saved.panel?.preview_fps || 5);
+    await new Promise(ok => setTimeout(ok, interval - (performance.now() - started)));
+  }
+  pulling = false;
+}
+pullFrames();
+/* Over a weak Wi-Fi: no preview and no polling while the tab is in the background. */
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) feed.src = "";
-  else { feed.src = "/stream.mjpg?" + Date.now(); refreshStatus(); refreshEvents(); refreshLogs(); }
+  if (!document.hidden) { pullFrames(); refreshStatus(); refreshEvents(); refreshLogs(); }
 });
 const whileVisible = fn => () => { if (!document.hidden) fn(); };
 refreshStatus(); refreshEvents(); refreshLogs(); refreshWifi();
