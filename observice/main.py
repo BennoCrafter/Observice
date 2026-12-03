@@ -1,5 +1,6 @@
 import os
 import platform
+import resource
 import signal
 import socket
 import threading
@@ -20,6 +21,7 @@ from observice.watchdog import watch_device
 
 CONFIG_PATH = Path("assets/config.yaml")
 STALL_SECONDS = 15  # no detection frame for this long = camera stalled
+MAX_MEMORY_MB = 400  # normal is ~90 MB; a leak must restart this service, not freeze the Pi
 
 logger = setup_logger()
 
@@ -144,6 +146,10 @@ def main() -> None:
     def check_stalled() -> bool:
         if time.monotonic() - events.last_frame_at > STALL_SECONDS:
             fail("Camera stream stalled")
+        # Checked here because Raspberry Pi OS has no memory cgroup, so systemd's MemoryMax does nothing.
+        # ru_maxrss is in kB on Linux (bytes on macOS).
+        if platform.system() == "Linux" and resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > MAX_MEMORY_MB * 1024:
+            fail("Using too much memory")
         return True
 
     bus = camera.pipeline.get_bus()
