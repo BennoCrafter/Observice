@@ -347,7 +347,7 @@ function duration(s) {
 }
 
 /* ---------- status ---------- */
-let serviceState = "", lastStatus = {};
+let serviceState = "", lastStatus = {}, statusRetry;
 async function refreshStatus() {
   try {
     const s = await api("/api/status");
@@ -366,7 +366,11 @@ async function refreshStatus() {
   }
   const live = serviceState === "unreachable" ? false : !!lastStatus.live;
   $("live-chip").classList.toggle("live", live);
-  $("live-text").textContent = live ? "Live" : "Offline";
+  // Active but no picture: the camera is off until someone watches, and this page just woke it.
+  const starting = !live && serviceState === "active";
+  $("live-text").textContent = live ? "Live" : starting ? "Starting camera" : "Offline";
+  clearTimeout(statusRetry);
+  if (starting && !document.hidden) statusRetry = setTimeout(refreshStatus, 2000);
 }
 
 /* ---------- changes ---------- */

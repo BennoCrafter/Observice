@@ -113,8 +113,8 @@ def _copy_untimed(buffer: Gst.Buffer) -> Gst.Buffer:
 class RTSPServer:
     """Serves the H.264 stream at rtsp://<host>:<port>/cam.
 
-    Fed by the capture pipeline instead of opening the camera itself, so the camera
-    keeps running for detection and recording whether or not anyone is watching.
+    Fed by the capture pipeline instead of opening the camera itself, so detection and
+    recording share the one camera with the viewers.
     Must be attached to a running GLib main loop (see observice/main.py).
     """
 
@@ -221,21 +221,37 @@ class Camera:
     """The one capture pipeline: feeds RTSP, the clip recorder, change detection and snapshots."""
 
     def __init__(self, camera: CameraConfig, pre_roll_seconds: int, preview: PanelConfig,
-                 on_frame: Callable[[np.ndarray], None]):
+                 on_frame: Callable[[np.ndarray], None], on_error: Callable[[str], None]):
         self.rtsp = RTSPServer(camera.rtsp_port)
         self.recorder = ClipRecorder(pre_roll_seconds)
         self.on_frame = on_frame
+        self.on_error = on_error
         self.latest_jpeg: bytes | None = None
-        self.pipeline = Gst.parse_launch(build_pipeline(camera, preview.preview_width, preview.preview_fps, preview.preview_quality))
+        self.launch = build_pipeline(camera, preview.preview_width, preview.preview_fps, preview.preview_quality)
+        self.pipeline: Gst.Pipeline | None = None  # only exists while the camera is on
+
+    @property
+    def running(self) -> bool:
+        return self.pipeline is not None
+
+    def start(self) -> None:
+        # A new pipeline every time: a stopped one fails when started again ("Internal data stream error" on a Pi 3).
+        self.pipeline = Gst.parse_launch(self.launch)
         self.pipeline.get_by_name("h264").connect("new-sample", self._on_h264)
         self.pipeline.get_by_name("detect").connect("new-sample", self._on_detect)
         self.pipeline.get_by_name("snapshot").connect("new-sample", self._on_snapshot)
-
-    def start(self) -> None:
+        bus = self.pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", lambda _, msg: self.on_error(msg.parse_error()[0].message))
         self.pipeline.set_state(Gst.State.PLAYING)
 
     def stop(self) -> None:
-        self.pipeline.set_state(Gst.State.NULL)
+        if self.pipeline:
+            self.pipeline.get_bus().remove_signal_watch()
+            self.pipeline.set_state(Gst.State.NULL)
+            self.pipeline = None
+        with self.recorder.lock:
+            self.recorder.gops.clear()  # timestamps start over with the next start()
 
     def _on_h264(self, sink) -> Gst.FlowReturn:
         buffer = sink.emit("pull-sample").get_buffer()

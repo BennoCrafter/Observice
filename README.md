@@ -53,6 +53,8 @@ The panel's **Check for updates** / **Update & restart** moves to the newest Git
 
 The camera service compares small frames twice a second. When enough of the picture changes, an event starts; it ends after the cooldown without change. Each event gets a snapshot and a clip (a few seconds before the change through its end), shown in the panel's **Changes** list and kept for a configurable number of days in `/opt/observice/recordings/`.
 
+With **Detect changes** switched off (in the panel or from Home Assistant), the camera and its light are off too: it only starts, within a few seconds, while someone watches the panel or the RTSP stream, and stops 30 seconds after the last viewer left.
+
 ## Configuration
 
 Everything is edited in the panel's **Settings** (stored in `/opt/observice/assets/config.yaml`), each field with an explanation. Settings are defined in `observice/config.py`: adding a field there with `setting(...)` is all it takes for it to appear in the panel, validated against its type, range and options.

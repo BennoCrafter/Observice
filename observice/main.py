@@ -16,11 +16,12 @@ from observice.discord_notify import send_image
 from observice.logger import setup_logger
 from observice.motion import EventTracker, changed_percent
 from observice.mqtt_bridge import MqttBridge
-from observice.recordings import RECORDINGS_DIR, close_unfinished_events, new_event_id, prune, write_event
+from observice.recordings import RECORDINGS_DIR, VIEWER_PATH, close_unfinished_events, new_event_id, prune, write_event
 from observice.watchdog import watch_device
 
 CONFIG_PATH = Path("assets/config.yaml")
 STALL_SECONDS = 15  # no detection frame for this long = camera stalled
+IDLE_SECONDS = 30  # with change detection off, the camera stops this long after the last viewer left
 MAX_MEMORY_MB = 400  # normal is ~90 MB; a leak must restart this service, not freeze the Pi
 
 logger = setup_logger()
@@ -34,6 +35,13 @@ def lan_ip() -> str:
             return s.getsockname()[0]
         except OSError:
             return socket.gethostname()
+
+
+def panel_watched() -> bool:
+    try:
+        return time.time() - VIEWER_PATH.stat().st_mtime < 5
+    except OSError:
+        return False
 
 
 class ChangeEvents:
@@ -129,8 +137,6 @@ def main() -> None:
         bridge.connect()
 
     events = ChangeEvents(config, bridge)
-    camera = Camera(config.camera, config.recording.pre_roll_seconds, config.panel, events.on_frame)
-    events.camera = camera
     loop = GLib.MainLoop()
     exit_code = 0
 
@@ -140,11 +146,28 @@ def main() -> None:
         exit_code = 1
         loop.quit()
 
-    def on_bus_error(bus, msg) -> None:
-        fail(f"Camera pipeline error: {msg.parse_error()[0].message}")
+    camera = Camera(config.camera, config.recording.pre_roll_seconds, config.panel, events.on_frame,
+                    lambda message: fail(f"Camera pipeline error: {message}"))
+    events.camera = camera
 
-    def check_stalled() -> bool:
-        if time.monotonic() - events.last_frame_at > STALL_SECONDS:
+    last_wanted = time.monotonic()
+
+    def tick() -> bool:
+        # The camera (and its light) is only on while it's needed: always for change detection, which can
+        # be switched from Home Assistant at any time, otherwise while someone watches the stream or the panel.
+        nonlocal last_wanted
+        now = time.monotonic()
+        if config.motion.enabled or camera.rtsp.sources or panel_watched():
+            last_wanted = now
+            if not camera.running:
+                events.prev_frame, events.last_frame_at = None, now
+                camera.start()
+                logger.info("Camera started")
+        elif camera.running and now - last_wanted > IDLE_SECONDS:
+            camera.stop()
+            events.finish_now()
+            logger.info("Camera stopped: change detection is off and nobody is watching")
+        if camera.running and now - events.last_frame_at > STALL_SECONDS:
             fail("Camera stream stalled")
         # Checked here because Raspberry Pi OS has no memory cgroup, so systemd's MemoryMax does nothing.
         # ru_maxrss is in kB on Linux (bytes on macOS).
@@ -152,10 +175,7 @@ def main() -> None:
             fail("Using too much memory")
         return True
 
-    bus = camera.pipeline.get_bus()
-    bus.add_signal_watch()
-    bus.connect("message::error", on_bus_error)
-    GLib.timeout_add_seconds(5, check_stalled)
+    GLib.timeout_add_seconds(1, tick)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
 
@@ -168,7 +188,7 @@ def main() -> None:
 
         threading.Thread(target=watch_device, args=(device, camera_lost), daemon=True).start()
 
-    camera.start()
+    tick()
     logger.info("RTSP stream ready at rtsp://%s:%s/cam", lan_ip(), config.camera.rtsp_port)
     try:
         loop.run()

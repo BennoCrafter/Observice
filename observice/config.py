@@ -30,7 +30,7 @@ class CameraConfig:
 
 @dataclass
 class MotionConfig:
-    enabled: bool = setting(True, "Detect changes")
+    enabled: bool = setting(True, "Detect changes", "Off = no changes, clips or alerts, and the camera only runs while someone watches.")
     min_area_percent: float = setting(1.0, "Sensitivity", "Share of the picture that must change to start an event. Lower = more sensitive.",
                                       unit="%", min=0.1, max=100)
     quiet_seconds: int = setting(10, "Cooldown", "Seconds without change before an event ends.", unit="s", min=1, max=600)

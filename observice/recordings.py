@@ -12,6 +12,9 @@ RECORDINGS_DIR = Path("recordings")
 # Latest camera frame as JPEG, written by the camera service and streamed by the panel: the panel then
 # needs no video decoding (on a Pi 3, a second hardware codec user exhausted the GPU memory).
 LIVE_FRAME_PATH = Path("/dev/shm" if Path("/dev/shm").is_dir() else tempfile.gettempdir()) / "observice-live.jpg"
+# Touched by the panel for every preview frame it serves: with change detection off, the camera service
+# only runs the camera while someone watches.
+VIEWER_PATH = LIVE_FRAME_PATH.with_suffix(".viewer")
 ID_PATTERN = re.compile(r"^\d{8}-\d{6}(-\d+)?$")  # 20261128-162233, -2 when two start in the same second
 EXTENSIONS = (".json", ".jpg", ".mp4")
 

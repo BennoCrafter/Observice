@@ -32,6 +32,7 @@ NO_FEED_PATH = Path("assets/no-livefeed.jpeg")
 LOG_PATH = Path("logs/observice_log")  # shared with the camera service (observice/logger.py)
 RECORDINGS_DIR = recordings.RECORDINGS_DIR
 LIVE_FRAME_PATH = recordings.LIVE_FRAME_PATH
+VIEWER_PATH = recordings.VIEWER_PATH
 LIVE_FRAME_MAX_AGE = 5  # seconds; older = camera not delivering
 LOG_TAIL_BYTES = 512 * 1024
 LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ - \S+ - (\w+) - (.*)$")
@@ -398,6 +399,7 @@ class Handler(BaseHTTPRequestHandler):
             rescan = query.get("rescan") == ["1"]
             self._json({"adapters": wifi_adapters(), "networks": wifi_networks(rescan), "can_admin": can_admin()})
         elif url.path == "/live.jpg":
+            VIEWER_PATH.touch()  # wakes the camera if it's off (see observice/main.py)
             self._send(200, live_frame(), "image/jpeg")
         elif media and recordings.ID_PATTERN.match(media[1]):
             self._send_file(RECORDINGS_DIR / f"{media[1]}.{media[2]}", MEDIA_TYPES[media[2]])
