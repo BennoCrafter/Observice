@@ -22,8 +22,7 @@ Gst.init(None)
 logger = logging.getLogger("observice")
 
 # H.264 encoding
-BITRATE = 2000  # kbit/s
-KEY_INT_MAX = 30  # keyframe interval; clips and new RTSP clients start on a keyframe
+BITRATE = 800  # kbit/s; has to fit through a weak Wi-Fi
 SPEED_PRESET = "ultrafast"  # fastest encoding, lowest CPU, largest bitrate
 TUNE = "zerolatency"  # minimize latency for live streaming
 
@@ -53,15 +52,17 @@ def _source_clause(camera: CameraConfig) -> str:
     raise RuntimeError(f"Unsupported platform: {system}")
 
 
-def _encoder_clause() -> str:
+def _encoder_clause(camera: CameraConfig) -> str:
+    # A keyframe every second: clips and RTSP viewers (new, or skipping ahead after falling behind) start on one.
+    key_interval = camera.framerate
     # Raspberry Pi (up to 4) has a hardware H.264 encoder; software x264 is far too slow there.
     if Gst.ElementFactory.find("v4l2h264enc"):
         return (
             "videoconvert ! video/x-raw,format=I420 ! "
-            f'v4l2h264enc extra-controls="controls,video_bitrate={BITRATE * 1000},h264_i_frame_period={KEY_INT_MAX}" ! '
+            f'v4l2h264enc extra-controls="controls,video_bitrate={BITRATE * 1000},h264_i_frame_period={key_interval}" ! '
             "video/x-h264,level=(string)4"
         )
-    return f"videoconvert ! x264enc tune={TUNE} bitrate={BITRATE} speed-preset={SPEED_PRESET} key-int-max={KEY_INT_MAX}"
+    return f"videoconvert ! x264enc tune={TUNE} bitrate={BITRATE} speed-preset={SPEED_PRESET} key-int-max={key_interval}"
 
 
 def _flip_clause(camera: CameraConfig) -> str:
@@ -83,7 +84,7 @@ def build_pipeline(camera: CameraConfig, preview_width: int, preview_fps: int, p
     return (
         f"{_source_clause(camera)} ! video/x-raw,{size};image/jpeg,{size} ! decodebin ! {_flip_clause(camera)}"
         "tee name=t "
-        f"t. ! queue ! {_encoder_clause()} ! h264parse config-interval=-1 ! {H264_CAPS} ! "
+        f"t. ! queue ! {_encoder_clause(camera)} ! h264parse config-interval=-1 ! {H264_CAPS} ! "
         "appsink name=h264 emit-signals=true sync=false "
         f"t. ! queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true max-rate={DETECT_FPS} ! "
         f"videoscale ! videoconvert ! video/x-raw,format=GRAY8,width={DETECT_WIDTH},pixel-aspect-ratio=1/1 ! "
