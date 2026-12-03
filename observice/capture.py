@@ -30,6 +30,7 @@ TUNE = "zerolatency"  # minimize latency for live streaming
 # RTP
 CONFIG_INTERVAL = 1
 RTP_PAYLOAD_TYPE = 96
+RTSP_MAX_QUEUE = BITRATE * 1000 // 8 * 2  # bytes, about 2 s of video waiting for one viewer
 
 # Change detection works on small grayscale frames: cheap on a Pi 3, plenty for "did something move".
 DETECT_WIDTH = 320
@@ -93,6 +94,15 @@ def build_pipeline(camera: CameraConfig, preview_width: int, preview_fps: int, p
     )
 
 
+def wait_for_keyframe(waiting: bool, queued_bytes: int, keyframe: bool) -> bool:
+    """Whether an RTSP viewer skips this buffer. A viewer that can't keep up (weak Wi-Fi, or one that set
+    the stream up and never played it) would otherwise queue video without end: minutes of delay and all
+    the Pi's memory. It skips ahead to the next keyframe instead."""
+    if queued_bytes > RTSP_MAX_QUEUE:
+        return True
+    return waiting and not keyframe
+
+
 def _copy_untimed(buffer: Gst.Buffer) -> Gst.Buffer:
     # A new buffer sharing the data, without timestamps. (Buffer.copy() from Python returns the same
     # buffer, so changing its timestamps would change them for the clip recorder too.)
@@ -109,7 +119,7 @@ class RTSPServer:
 
     def __init__(self, port: int):
         self.port = port
-        self.sources: list = []
+        self.sources: dict = {}  # appsrc of each viewed stream -> waiting for a keyframe
         self.server = GstRtspServer.RTSPServer()
         self.server.set_service(str(port))
         factory = GstRtspServer.RTSPMediaFactory()
@@ -124,12 +134,17 @@ class RTSPServer:
 
     def _on_media_configure(self, factory, media) -> None:
         src = media.get_element().get_by_name("src")
-        self.sources.append(src)
-        media.connect("unprepared", lambda *_: self.sources.remove(src))
+        self.sources[src] = True
+        media.connect("unprepared", lambda *_: self.sources.pop(src, None))
 
     def push(self, buffer: Gst.Buffer) -> None:
-        for src in list(self.sources):
-            src.emit("push-buffer", _copy_untimed(buffer))
+        keyframe = not buffer.has_flags(Gst.BufferFlags.DELTA_UNIT)
+        for src, waiting in list(self.sources.items()):
+            waiting = wait_for_keyframe(waiting, src.get_property("current-level-bytes"), keyframe)
+            if src in self.sources:  # not unprepared meanwhile
+                self.sources[src] = waiting
+            if not waiting:
+                src.emit("push-buffer", _copy_untimed(buffer))
 
 
 class ClipRecorder:
