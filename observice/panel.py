@@ -286,32 +286,44 @@ def check_updates() -> dict:
     # Empty when HEAD already contains the tag, so an install ahead of it is never downgraded.
     _, pending = run("git", "log", "--format=%h", f"HEAD..{tag}")
     _, current = run("git", "describe", "--tags", "--abbrev=0")
-    available = bool(pending)
-    return {"ok": True, "current": current, "latest": tag, "available": available,
-            "releases": release_notes(current) if available else []}
+    releases = []
+    repo = github_repo()
+    if pending and repo:
+        # A tag alone isn't a release yet: while its image builds or its notes are being written, the
+        # GitHub release is a draft (or missing). Only the newest published one is offered.
+        releases = release_notes(repo, current)
+        if releases is None:
+            return {"ok": False, "output": "Could not reach GitHub to check for a published release."}
+        tag = releases[0]["tag"] if releases else current
+        pending = releases and run("git", "log", "--format=%h", f"HEAD..{tag}")[1]
+    return {"ok": True, "current": current, "latest": tag, "available": bool(pending), "releases": releases}
 
 
 def _version(tag: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", tag))
 
 
-def release_notes(current: str) -> list[dict]:
-    """GitHub releases newer than `current`, newest first. Empty if GitHub can't be reached."""
+def github_repo() -> str | None:
+    """owner/name if this install was cloned from GitHub."""
     _, origin = run("git", "remote", "get-url", "origin")
     repo = re.search(r"github\.com[:/](.+?)(?:\.git)?$", origin)
-    if not repo:
-        return []
+    return repo[1] if repo else None
+
+
+def release_notes(repo: str, current: str) -> list[dict] | None:
+    """Published GitHub releases newer than `current`, newest first. None if GitHub can't be reached."""
     try:
-        res = requests.get(f"https://api.github.com/repos/{repo[1]}/releases", params={"per_page": 20}, timeout=10)
+        res = requests.get(f"https://api.github.com/repos/{repo}/releases", params={"per_page": 20}, timeout=10)
         res.raise_for_status()
         releases = res.json()
     except (requests.RequestException, ValueError):
-        return []
-    return [
+        return None
+    newer = [
         {"tag": r["tag_name"], "name": r["name"] or r["tag_name"], "notes": r["body"] or "", "date": r["published_at"]}
         for r in releases
         if not r["draft"] and _version(r["tag_name"]) > _version(current)
     ]
+    return sorted(newer, key=lambda r: _version(r["tag"]), reverse=True)
 
 
 def update() -> dict:

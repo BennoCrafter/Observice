@@ -62,6 +62,26 @@ def test_check_updates_follows_release_tags():
         try:
             r = check_updates()
             assert r["ok"] and r["latest"] == "v0.10.0" and r["current"] == "v0.9.0" and r["available"], r
+
+            # Cloned from GitHub: a tag is only offered once its release is published, not as a draft.
+            def github(releases):
+                class Response:
+                    raise_for_status = staticmethod(lambda: None)
+                    json = staticmethod(lambda: releases)
+                panel.github_repo = lambda: "owner/repo"
+                panel.requests.get = lambda *a, **kw: Response()
+
+            real = panel.github_repo, panel.requests.get
+            try:
+                release = {"tag_name": "v0.10.0", "name": "", "body": "notes", "published_at": None, "draft": True}
+                github([release])
+                r = check_updates()
+                assert r["ok"] and not r["available"] and r["latest"] == "v0.9.0" and r["releases"] == [], r
+                github([{**release, "draft": False}])
+                r = check_updates()
+                assert r["available"] and r["latest"] == "v0.10.0" and r["releases"][0]["notes"] == "notes", r
+            finally:
+                panel.github_repo, panel.requests.get = real
             git("commit", "-q", "--allow-empty", "-m", "three", cwd=origin)  # main ahead of newest tag
             git("pull", "-q", "origin", "HEAD", cwd=clone)
             r = check_updates()
