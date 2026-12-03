@@ -117,3 +117,44 @@ def test_live_frame_falls_back_to_no_feed_when_stale_or_missing(tmp_path, monkey
     old = frame.stat().st_mtime - panel.LIVE_FRAME_MAX_AGE - 1
     os.utime(frame, (old, old))
     assert panel.live_frame() == no_feed  # camera stopped delivering
+
+
+def test_panel_password_follows_the_config_file(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    monkeypatch.setattr(panel, "CONFIG_PATH", path)
+    assert panel.panel_password() == ""  # no config yet = open
+    path.write_text("panel: {password: one}")
+    assert panel.panel_password() == "one"
+    path.write_text("panel: {password: two}")
+    os.utime(path, ns=(1, 1))  # both writes can land in the same clock tick
+    assert panel.panel_password() == "two"
+
+
+def test_keep_alive_serves_several_requests_on_one_connection(tmp_path, monkeypatch):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    monkeypatch.setattr(panel, "CONFIG_PATH", tmp_path / "config.yaml")
+    monkeypatch.setattr(panel, "LIVE_FRAME_PATH", tmp_path / "live.jpg")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), panel.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/live.jpg")
+        first = conn.getresponse()
+        assert first.status == 200 and first.read() == panel.NO_FEED_PATH.read_bytes()
+        sock = conn.sock
+        conn.request("GET", "/live.jpg", headers={"If-None-Match": first.headers["ETag"]})
+        second = conn.getresponse()
+        assert second.status == 304 and second.read() == b""
+        # A rejected POST must not leave its body in the connection for the next request to trip over.
+        conn.request("POST", "/api/restart", body=b'{"x": 1}')
+        assert conn.getresponse().read() == b"missing X-Observice header"
+        conn.request("GET", "/nope")
+        last = conn.getresponse()
+        assert last.status == 404 and last.read() == b"not found"
+        assert conn.sock is sock  # same connection throughout
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -683,7 +683,7 @@ async function pullFrames() {
       feed.src = url;
       if (old.startsWith("blob:")) URL.revokeObjectURL(old);
     } catch { await new Promise(ok => setTimeout(ok, 2000)); }
-    const interval = 1000 / (saved.panel?.preview_fps || 5);
+    const interval = 1000 / (saved.panel?.preview_fps || 10);
     await new Promise(ok => setTimeout(ok, interval - (performance.now() - started)));
   }
   pulling = false;

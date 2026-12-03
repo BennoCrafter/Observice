@@ -32,5 +32,5 @@ mqtt:
 panel:
   port: 80
   password: ''
-  preview_fps: 5
+  preview_fps: 10
   preview_quality: 70

@@ -139,6 +139,21 @@ def authorized(header: str | None, password: str) -> bool:
     return hmac.compare_digest(given.encode(), password.encode())
 
 
+_password = (None, "")  # (the config file's mtime, its panel password)
+
+
+def panel_password() -> str:
+    """Checked on every request, so the config is only parsed again when the file changed (18 ms on a Pi 3)."""
+    global _password
+    try:
+        mtime = CONFIG_PATH.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+    if _password[0] != mtime:
+        _password = (mtime, load_config(CONFIG_PATH).panel.password)
+    return _password[1]
+
+
 def _nmcli_fields(line: str) -> list[str]:
     # nmcli -t separates with ":" and escapes ":" inside values (e.g. SSIDs) as "\\:"
     return [f.replace("\\:", ":") for f in re.split(r"(?<!\\):", line)]
@@ -320,6 +335,11 @@ def update() -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Keep-alive: over a weak Wi-Fi a new connection per preview frame cost ~250 ms, the frame itself ~35 ms.
+    # Every response therefore needs a Content-Length (or no body), every request body must be read.
+    protocol_version = "HTTP/1.1"
+    timeout = 60  # seconds; idle connections don't hold their thread forever
+
     def log_message(self, format, *args):
         pass  # status polling would flood the journal
 
@@ -347,7 +367,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(data).encode(), "application/json")
 
     def _check_auth(self) -> bool:
-        if authorized(self.headers.get("Authorization"), load_config(CONFIG_PATH).panel.password):
+        if authorized(self.headers.get("Authorization"), panel_password()):
             return True
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="Observice"')
@@ -385,6 +405,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
 
     def do_POST(self):
+        self.body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if not self._check_auth():
             return
         # A custom header can't be sent cross-site without CORS, which blocks CSRF from other pages.
@@ -432,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=wifi_connect, args=(ssid, password, device), daemon=True).start()
 
     def _body(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        return json.loads(self.body or b"{}")
 
     def _send_file(self, path: Path, content_type: str) -> None:
         """Serves byte ranges too: browsers need them to seek in (Safari: to play) a video."""
