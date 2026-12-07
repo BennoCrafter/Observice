@@ -78,11 +78,18 @@ sudo visudo -cf "$SUDOERS" >/dev/null
 sudo install -m 0440 -o root -g root "$SUDOERS" /etc/sudoers.d/observice-panel
 rm "$SUDOERS"
 
+# USB cameras (interface class 0e) never go into USB power-saving: waking one when the camera starts can
+# reset a Pi 3's whole USB hub, which also takes a Wi-Fi dongle and the viewer's connection with it.
+echo 'ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:0e*", ATTR{power/control}="on"' |
+    sudo tee /etc/udev/rules.d/99-observice-camera.rules >/dev/null
+
 sudo systemctl enable observice observice-panel
 if [ -n "$NO_START" ]; then
     echo "✅ Installed ${REF:-main}; services start on next boot."
     exit 0
 fi
+sudo udevadm control --reload
+sudo udevadm trigger --subsystem-match=usb
 sudo systemctl daemon-reload
 sudo systemctl restart observice observice-panel
 
