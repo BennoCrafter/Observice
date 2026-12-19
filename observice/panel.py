@@ -33,6 +33,7 @@ LOG_PATH = Path("logs/observice_log")  # shared with the camera service (observi
 RECORDINGS_DIR = recordings.RECORDINGS_DIR
 LIVE_FRAME_PATH = recordings.LIVE_FRAME_PATH
 VIEWER_PATH = recordings.VIEWER_PATH
+RTSP_VIEWERS_PATH = recordings.RTSP_VIEWERS_PATH
 LIVE_FRAME_MAX_AGE = 5  # seconds; older = camera not delivering
 LOG_TAIL_BYTES = 512 * 1024
 LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ - \S+ - (\w+) - (.*)$")
@@ -256,6 +257,15 @@ def live_frame_fresh() -> bool:
         return False
 
 
+def rtsp_viewers() -> list[dict]:
+    try:
+        if time.time() - RTSP_VIEWERS_PATH.stat().st_mtime < LIVE_FRAME_MAX_AGE:  # older = camera service not running
+            return json.loads(RTSP_VIEWERS_PATH.read_text())
+    except (OSError, ValueError):
+        pass
+    return []
+
+
 def status() -> dict:
     _, state = run("systemctl", "is-active", "observice")
     _, show = run("systemctl", "show", "-p", "ActiveEnterTimestamp", "-p", "NRestarts", "observice")
@@ -268,6 +278,7 @@ def status() -> dict:
         "restarts": props.get("NRestarts", ""),
         "commit": commit,
         "host": socket.gethostname(),
+        "viewers": rtsp_viewers(),
     }
 
 

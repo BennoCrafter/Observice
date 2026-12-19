@@ -2,15 +2,18 @@ import logging
 import os
 import platform
 import threading
+import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 import gi
 
 gi.require_version("Gst", "1.0")
+gi.require_version("GstRtsp", "1.0")
 gi.require_version("GstRtspServer", "1.0")
-from gi.repository import Gst, GstRtspServer  # noqa: E402
+from gi.repository import Gst, GstRtsp, GstRtspServer  # noqa: E402
 
 import numpy as np  # noqa: E402
 
@@ -110,6 +113,23 @@ def _copy_untimed(buffer: Gst.Buffer) -> Gst.Buffer:
     return buffer.copy_region(Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.MEMORY, 0, buffer.get_size())
 
 
+@dataclass
+class Viewer:
+    """One RTSP viewer, for the log line when it leaves and the panel's list."""
+    ip: str
+    connected: float  # time.time()
+    cold_start: bool  # the camera was off and had to start for this viewer
+    playing: bool = False  # sent PLAY; before that its queue fills without it falling behind
+    waiting: bool = True  # for a keyframe
+    first_frame: float | None = None  # seconds after connecting
+    skips: int = 0  # times it fell behind and skipped ahead
+    teardown: bool = False  # it closed the stream itself, rather than the connection just ending
+
+    def summary(self) -> str:
+        started = " (camera had to start)" if self.cold_start else ""
+        return f"first picture after {self.first_frame:.1f} s{started}, skipped ahead {self.skips}x"
+
+
 class RTSPServer:
     """Serves the H.264 stream at rtsp://<host>:<port>/cam.
 
@@ -120,7 +140,9 @@ class RTSPServer:
 
     def __init__(self, port: int):
         self.port = port
-        self.sources: dict = {}  # appsrc of each viewed stream -> waiting for a keyframe
+        self.sources: dict = {}  # appsrc of each viewer -> Viewer
+        self.last_push = 0.0  # time.monotonic()
+        self.requesting_ip = "?"  # of the client whose request is creating a media right now
         self.server = GstRtspServer.RTSPServer()
         self.server.set_service(str(port))
         factory = GstRtspServer.RTSPMediaFactory()
@@ -128,23 +150,75 @@ class RTSPServer:
             f"( appsrc name=src is-live=true format=time do-timestamp=true caps={H264_CAPS} ! "
             f"h264parse ! rtph264pay config-interval={CONFIG_INTERVAL} name=pay0 pt={RTP_PAYLOAD_TYPE} )"
         )
-        factory.set_shared(True)
+        # One media (and queue) per viewer: a slow one doesn't hold up the others, and each gets its own numbers.
+        factory.set_shared(False)
         factory.connect("media-configure", self._on_media_configure)
         self.server.get_mount_points().add_factory("/cam", factory)
+        self.server.connect("client-connected", self._on_client)
         self.server.attach(None)
 
     def _on_media_configure(self, factory, media) -> None:
         src = media.get_element().get_by_name("src")
-        self.sources[src] = True
-        media.connect("unprepared", lambda *_: self.sources.pop(src, None))
+        self.sources[src] = Viewer(self.requesting_ip, time.time(), time.monotonic() - self.last_push > 2)
+        media.connect("unprepared", lambda *_: self._on_left(src))
+
+    def _on_client(self, server, client) -> None:
+        # Only the IP is kept: holding the client would keep it, and so its media and the camera, alive.
+        ip = client.get_connection().get_ip()
+
+        def requesting(*_) -> GstRtsp.RTSPStatusCode:
+            # A media is created synchronously while handling DESCRIBE or SETUP, right after this.
+            self.requesting_ip = ip
+            return GstRtsp.RTSPStatusCode.OK
+
+        def teardown(_, ctx) -> GstRtsp.RTSPStatusCode:
+            if viewer := self._viewer(ctx.sessmedia.get_media() if ctx.sessmedia else None):  # ctx.media isn't set yet
+                viewer.teardown = True
+            return GstRtsp.RTSPStatusCode.OK
+
+        client.connect("pre-describe-request", requesting)
+        client.connect("pre-setup-request", requesting)
+        client.connect("pre-teardown-request", teardown)  # before the media is gone
+        client.connect("play-request", lambda _, ctx: self._on_play(ctx.media))
+
+    def _viewer(self, media) -> Viewer | None:
+        return self.sources.get(media.get_element().get_by_name("src")) if media else None
+
+    def _on_play(self, media) -> None:
+        viewer = self._viewer(media)
+        if viewer and not viewer.playing:  # PLAY again after a pause is the same viewer
+            viewer.playing = True
+            logger.info("RTSP viewer %s connected (%d watching)%s", viewer.ip, len(self.sources),
+                        ", starting the camera" if viewer.cold_start else "")
+
+    def _on_left(self, src) -> None:
+        viewer = self.sources.pop(src, None)
+        if not viewer:
+            return
+        stayed = time.time() - viewer.connected
+        if not viewer.playing:
+            # What a failed HomeKit stream looks like from here: it gave up while waiting for the first picture.
+            logger.warning("RTSP viewer %s gave up after %.1f s, before the stream started%s", viewer.ip, stayed,
+                           " (camera was starting)" if viewer.cold_start else "")
+        else:
+            reason = "closed the stream" if viewer.teardown else "lost the connection"
+            logger.info("RTSP viewer %s %s after %.0f s, %s", viewer.ip, reason, stayed, viewer.summary())
+
+    def viewers(self) -> list[dict]:
+        return [{"ip": v.ip, "since": v.connected, "first_frame": v.first_frame, "skips": v.skips,
+                 "cold_start": v.cold_start} for v in list(self.sources.values())]
 
     def push(self, buffer: Gst.Buffer) -> None:
+        self.last_push = time.monotonic()
         keyframe = not buffer.has_flags(Gst.BufferFlags.DELTA_UNIT)
-        for src, waiting in list(self.sources.items()):
-            waiting = wait_for_keyframe(waiting, src.get_property("current-level-bytes"), keyframe)
-            if src in self.sources:  # not unprepared meanwhile
-                self.sources[src] = waiting
+        for src, viewer in list(self.sources.items()):
+            waiting = wait_for_keyframe(viewer.waiting, src.get_property("current-level-bytes"), keyframe)
+            if waiting and not viewer.waiting and viewer.playing:
+                viewer.skips += 1
+            viewer.waiting = waiting
             if not waiting:
+                if viewer.first_frame is None:
+                    viewer.first_frame = time.time() - viewer.connected
                 src.emit("push-buffer", _copy_untimed(buffer))
 
 

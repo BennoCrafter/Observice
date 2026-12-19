@@ -139,6 +139,19 @@ def test_live_frame_falls_back_to_no_feed_when_stale_or_missing(tmp_path, monkey
     assert panel.live_frame() == no_feed  # camera stopped delivering
 
 
+def test_rtsp_viewers_empty_when_camera_service_stopped(tmp_path, monkeypatch):
+    path = tmp_path / "viewers.json"
+    monkeypatch.setattr(panel, "RTSP_VIEWERS_PATH", path)
+    assert panel.rtsp_viewers() == []
+
+    path.write_text('[{"ip": "10.0.0.2"}]')
+    assert panel.rtsp_viewers() == [{"ip": "10.0.0.2"}]
+
+    old = path.stat().st_mtime - panel.LIVE_FRAME_MAX_AGE - 1
+    os.utime(path, (old, old))
+    assert panel.rtsp_viewers() == []  # left over from a stopped camera service
+
+
 def test_panel_password_follows_the_config_file(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
     monkeypatch.setattr(panel, "CONFIG_PATH", path)

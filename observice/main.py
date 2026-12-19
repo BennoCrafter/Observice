@@ -1,3 +1,4 @@
+import json
 import os
 import platform
 import resource
@@ -16,7 +17,7 @@ from observice.discord_notify import send_image
 from observice.logger import setup_logger
 from observice.motion import EventTracker, changed_percent
 from observice.mqtt_bridge import MqttBridge
-from observice.recordings import RECORDINGS_DIR, VIEWER_PATH, close_unfinished_events, new_event_id, prune, write_event
+from observice.recordings import RECORDINGS_DIR, RTSP_VIEWERS_PATH, VIEWER_PATH, close_unfinished_events, new_event_id, prune, write_event
 from observice.watchdog import watch_device
 
 CONFIG_PATH = Path("assets/config.yaml")
@@ -167,6 +168,9 @@ def main() -> None:
             camera.stop()
             events.finish_now()
             logger.info("Camera stopped: change detection is off and nobody is watching")
+        tmp = RTSP_VIEWERS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(camera.rtsp.viewers()))
+        os.replace(tmp, RTSP_VIEWERS_PATH)  # atomic: the panel never reads half a file
         if camera.running and now - events.last_frame_at > STALL_SECONDS:
             fail("Camera stream stalled")
         # Checked here because Raspberry Pi OS has no memory cgroup, so systemd's MemoryMax does nothing.

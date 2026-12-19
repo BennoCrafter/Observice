@@ -158,7 +158,9 @@ def install(panel) -> None:
 
     started = (datetime.now() - timedelta(hours=3)).strftime("%a %Y-%m-%d %H:%M:%S")
     panel.status = lambda: {"state": "active", "live": True, "since": started, "restarts": "0", "commit": "v0.2.0 (demo)",
-                            "host": "observice"}
+                            "host": "observice", "viewers": [
+                                {"ip": "192.168.178.20", "since": time.time() - 4000, "first_frame": 0.4, "skips": 2, "cold_start": False},
+                                {"ip": "192.168.178.20", "since": time.time() - 3, "first_frame": None, "skips": 0, "cold_start": True}]}
     panel.restart_camera = lambda: (True, "Demo: camera service not restarted.")
     # check_updates stays real (git fetch + GitHub releases); only installing is disabled here.
     adapters = [{"device": "wlan0", "kind": "Built-in", "mac": "", "ssid": None, "signal": None},

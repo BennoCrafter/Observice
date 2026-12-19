@@ -54,6 +54,8 @@
 
   /* Live feed */
   .feed-wrap { position: relative; background: #0d0f12; border-radius: var(--radius); overflow: hidden; aspect-ratio: 16 / 9; }
+  .viewers { margin: 0; padding: 10px 4px 2px; color: var(--muted); font-size: 13px; list-style: none; }
+  .viewers li + li { margin-top: 2px; }
   .feed { width: 100%; height: 100%; object-fit: contain; display: block; }
   .overlay { position: absolute; display: flex; gap: 8px; }
   .overlay.tl { top: 14px; left: 14px; } .overlay.tr { top: 14px; right: 14px; }
@@ -204,6 +206,7 @@
       <div class="overlay tl"><span class="chip" id="live-chip"><span class="dot"></span><span id="live-text">Connecting</span></span></div>
       <div class="overlay tr"><span class="chip change" id="change-chip" hidden>Change in progress · <span id="change-time">0:00</span></span></div>
     </div>
+    <ul class="viewers" id="viewers" aria-label="RTSP stream viewers"></ul>
   </section>
 
   <section class="card changes" aria-labelledby="changes-title">
@@ -364,6 +367,7 @@ async function refreshStatus() {
     $("state").className = "state failed";
     $("state-text").textContent = "Panel unreachable";
   }
+  renderViewers(serviceState === "unreachable" ? [] : lastStatus.viewers || []);
   const live = serviceState === "unreachable" ? false : !!lastStatus.live;
   $("live-chip").classList.toggle("live", live);
   // Active but no picture: the camera is off until someone watches, and this page just woke it.
@@ -371,6 +375,16 @@ async function refreshStatus() {
   $("live-text").textContent = live ? "Live" : starting ? "Starting camera" : "Offline";
   clearTimeout(statusRetry);
   if (starting && !document.hidden) statusRetry = setTimeout(refreshStatus, 2000);
+}
+
+// RTSP clients (Home Assistant, HomeKit via HA, VLC…); the panel's own preview isn't one.
+function renderViewers(viewers) {
+  const head = `RTSP stream: ${viewers.length ? `${viewers.length} watching` : "nobody watching"}`;
+  $("viewers").replaceChildren(el("li", { textContent: head }), ...viewers.map(v => el("li", { textContent: [
+    v.ip, `since ${when(v.since * 1000)}`,
+    v.first_frame == null ? "waiting for first picture" : `first picture after ${v.first_frame.toFixed(1)} s`,
+    v.cold_start && "camera had to start", v.skips && `skipped ahead ${v.skips}×`,
+  ].filter(Boolean).join(" · ") })));
 }
 
 /* ---------- changes ---------- */

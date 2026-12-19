@@ -15,6 +15,8 @@ LIVE_FRAME_PATH = Path("/dev/shm" if Path("/dev/shm").is_dir() else tempfile.get
 # Touched by the panel for every preview frame it serves: with change detection off, the camera service
 # only runs the camera while someone watches.
 VIEWER_PATH = LIVE_FRAME_PATH.with_suffix(".viewer")
+# Who's connected to the RTSP stream, rewritten every second by the camera service for the panel.
+RTSP_VIEWERS_PATH = LIVE_FRAME_PATH.with_name("observice-rtsp-viewers.json")
 ID_PATTERN = re.compile(r"^\d{8}-\d{6}(-\d+)?$")  # 20261128-162233, -2 when two start in the same second
 EXTENSIONS = (".json", ".jpg", ".mp4")
 
